@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Toolvinci — Ridimensiona Immagini (client-side)</title>
+  <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+  <style>
+    :root{
+      --brand:#0927eb; --brand-50:#eef1ff; --brand-100:#e0e5ff; --brand-600:#0b22c5;
+    }
+    html{scroll-behavior:smooth}
+    .dropzone{border:2px dashed var(--brand); background:var(--brand-50)}
+    .btn-brand{background:var(--brand); color:#fff}
+    .btn-brand:hover{background:var(--brand-600)}
+    .btn-green{background:#16a34a; color:#fff}
+    .btn-green:hover{background:#15803d}
+    .accent-brand{accent-color:var(--brand)}
+  </style>
+</head>
+<body class="bg-gray-50 text-gray-900">
+  <main class="max-w-4xl mx-auto p-6">
+    <header class="mb-6 flex items-center gap-4">
+      <img src="copack-logo-square.png" alt="Toolvinci" class="h-12 w-12 rounded-lg bg-white object-contain">
+      <div class="flex-1">
+        <h1 class="text-xl font-semibold" style="color:var(--brand)">Ridimensiona Immagini</h1>
+        <p class="text-sm text-gray-600">Riduci dimensioni e peso di PNG/JPEG/WEBP. Tutto <strong>client-side</strong>, nessun upload.</p>
+      </div>
+    </header>
+
+    <section class="bg-white rounded-2xl shadow-sm p-5 space-y-4">
+      <div class="grid md:grid-cols-3 gap-4">
+        <div class="md:col-span-2">
+          <label class="block text-sm text-gray-700 mb-2">Seleziona immagini (PNG/JPEG/WEBP)</label>
+          <input id="fileInput" type="file" accept="image/png,image/jpeg,image/webp" multiple class="w-full" />
+          <div id="drop" class="dropzone rounded-xl mt-3 p-6 text-center text-gray-800">
+            Trascina qui le immagini (multi-file)
+          </div>
+        </div>
+
+        <div class="space-y-3">
+          <div class="grid grid-cols-2 gap-2">
+            <label class="block">
+              <span class="text-sm text-gray-700">Larghezza max (px)</span>
+              <input id="maxW" type="number" min="1" value="1920" class="mt-1 w-full rounded-xl border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-blue-500"/>
+            </label>
+            <label class="block">
+              <span class="text-sm text-gray-700">Altezza max (px)</span>
+              <input id="maxH" type="number" min="1" value="1080" class="mt-1 w-full rounded-xl border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-blue-500"/>
+            </label>
+          </div>
+
+          <label class="inline-flex items-center gap-2 text-sm">
+            <input id="keepAR" type="checkbox" class="form-checkbox accent-brand" checked>
+            <span>Mantieni proporzioni</span>
+          </label>
+
+          <label class="block">
+            <span class="text-sm text-gray-700">Formato output</span>
+            <select id="fmt" class="mt-1 w-full rounded-xl border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-blue-500">
+              <option value="image/webp">WEBP</option>
+              <option value="image/jpeg">JPEG</option>
+              <option value="image/png">PNG (lossless)</option>
+            </select>
+          </label>
+
+          <label class="block">
+            <span class="text-sm text-gray-700">Qualità (WEBP/JPEG)</span>
+            <input id="quality" type="number" min="0.1" max="1" step="0.05" value="0.85" class="mt-1 w-full rounded-xl border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-blue-500"/>
+          </label>
+
+          <label class="inline-flex items-center gap-2 text-sm">
+            <input id="suffix" type="checkbox" class="form-checkbox accent-brand" checked>
+            <span>Aggiungi suffisso <code>-resized</code></span>
+          </label>
+
+          <button id="btnAll" class="w-full px-3 py-2 rounded-xl btn-brand disabled:opacity-50" disabled>Converti tutto (ZIP)</button>
+        </div>
+      </div>
+
+      <div id="list" class="mt-4 grid md:grid-cols-2 gap-4"></div>
+    </section>
+
+    <footer class="mt-6 text-xs text-gray-500">
+      <p>Note: PNG mantiene la trasparenza. I formati WEBP/JPEG usano la qualità selezionata.</p>
+    </footer>
+  </main>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script>
+    // ---- Helpers ----
+    const $ = (s, r=document) => r.querySelector(s);
+    const $$ = (s, r=document) => Array.from(r.querySelectorAll(s));
+    const el = {
+      file: $("#fileInput"), drop: $("#drop"), list: $("#list"),
+      maxW: $("#maxW"), maxH: $("#maxH"), keepAR: $("#keepAR"),
+      fmt: $("#fmt"), q: $("#quality"), suffix: $("#suffix"),
+      btnAll: $("#btnAll")
+    };
+    const items = []; // {file, card}
+
+    function human(n){ if(n<1024) return n+" B"; if(n<1048576) return (n/1024).toFixed(1)+" KB"; return (n/1048576).toFixed(2)+" MB"; }
+    function getQuality(){ const raw=(el.q.value||"0.85").replace(',','.'); let q=parseFloat(raw); if(!isFinite(q)||q<=0)q=0.85; if(q>1)q=1; return q; }
+    function isImg(f){ return /^image\/(png|jpeg|webp)$/i.test(f.type); }
+    function makeName(name, fmt, addSuffix){
+      const ext = fmt==='image/png'?'png':(fmt==='image/jpeg'?'jpg':'webp');
+      const base = name.replace(/\.(png|jpe?g|webp)$/i, '');
+      return base + (addSuffix?'-resized':'') + '.' + ext;
+    }
+
+    // ---- Add card ----
+    function addItem(file){
+      const card = document.createElement('div');
+      card.className = "bg-gray-50 rounded-xl p-4 flex gap-4 items-center";
+      card.innerHTML = `
+        <div class="w-24 h-24 bg-white rounded-lg overflow-hidden flex items-center justify-center">
+          <img alt="anteprima" class="max-w-full max-h-full" />
+        </div>
+        <div class="flex-1 min-w-0">
+          <div class="text-sm font-medium truncate" title="${file.name}">${file.name}</div>
+          <div class="text-xs text-gray-500">Originale: ${human(file.size)}</div>
+          <div class="text-xs text-gray-500 converted hidden">Output: <span class="size">—</span> • <span class="dim">—</span></div>
+          <div class="text-xs text-gray-700 saving hidden">Risparmio: <span class="pct">—</span>% <span class="ml-1 text-gray-500">(−<span class="saved">—</span>)</span></div>
+          <div class="text-xs text-gray-500 mt-1 status">Pronto</div>
+        </div>
+        <div class="flex flex-col gap-2">
+          <button class="px-3 py-1 rounded-lg btn-brand btn-convert">Converti</button>
+          <a class="px-3 py-1 rounded-lg btn-green btn-dl hidden">Download</a>
+        </div>`;
+
+      // preview
+      const img = $("img", card);
+      const fr = new FileReader(); fr.onload = e => img.src = e.target.result; fr.readAsDataURL(file);
+
+      const statusEl=$(".status", card), convertedEl=$(".converted", card),
+            sizeOut=$(".converted .size", card), dimOut=$(".converted .dim", card),
+            savingRow=$(".saving", card), pctOut=$(".saving .pct", card), savedOut=$(".saving .saved", card),
+            btnC=$(".btn-convert", card), btnD=$(".btn-dl", card);
+
+      btnC.addEventListener('click', async ()=>{
+        try{
+          btnC.disabled = true; statusEl.textContent = 'Conversione…';
+          const {blob,wOut,hOut} = await resizeImage(file, el.fmt.value, getQuality(), +el.maxW.value, +el.maxH.value, el.keepAR.checked);
+          sizeOut.textContent = human(blob.size);
+          dimOut.textContent = wOut + '×' + hOut + ' px';
+          convertedEl.classList.remove('hidden');
+
+          const saved = Math.max(0, file.size - blob.size);
+          const pct   = file.size ? (saved/file.size)*100 : 0;
+          savedOut.textContent = human(saved);
+          pctOut.textContent   = (Math.round(pct*10)/10).toLocaleString(undefined, {maximumFractionDigits:1});
+          savingRow.classList.remove('hidden');
+
+          const url = URL.createObjectURL(blob);
+          btnD.href = url;
+          btnD.download = makeName(file.name, el.fmt.value, el.suffix.checked);
+          btnD.classList.remove('hidden');
+          statusEl.textContent = 'Fatto ✓';
+        }catch(e){ console.error(e); statusEl.textContent='Errore'; btnC.disabled=false; alert('Errore nella conversione'); }
+      });
+
+      el.list.appendChild(card);
+      items.push({file, card});
+      el.btnAll.disabled = items.length===0;
+    }
+
+    // ---- Core resize ----
+    function drawContainDims(w,h,maxW,maxH,keepAR=true){
+      if(!keepAR) return {w:Math.min(w,maxW), h:Math.min(h,maxH)};
+      const r = Math.min(maxW/w, maxH/h, 1); // non upscale
+      return {w: Math.round(w*r), h: Math.round(h*r)};
+    }
+
+    function canvasToBlob(canvas,type,quality){
+      return new Promise((res,rej)=>{
+        if(canvas.toBlob){ canvas.toBlob(b=> b?res(b):rej(new Error('toBlob fallita')), type, quality); }
+        else { try{
+          const dataURL=canvas.toDataURL(type,quality);
+          const bin=atob(dataURL.split(',')[1]); const arr=new Uint8Array(bin.length);
+          for(let i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);
+          res(new Blob([arr],{type}));
+        }catch(e){ rej(e); } }
+      });
+    }
+
+    async function fileToBitmap(file){
+      if('createImageBitmap' in window){ return await createImageBitmap(file); }
+      const url = URL.createObjectURL(file);
+      const img = new Image(); img.decoding='async'; img.src=url; await img.decode(); return img;
+    }
+
+    async function resizeImage(file, outType, quality, maxW, maxH, keepAR){
+      const bmp = await fileToBitmap(file);
+      const dims = drawContainDims(bmp.width, bmp.height, maxW, maxH, keepAR);
+      // OffscreenCanvas se disponibile
+      if(typeof OffscreenCanvas!=='undefined' && 'convertToBlob' in OffscreenCanvas.prototype){
+        const oc = new OffscreenCanvas(dims.w, dims.h);
+        const ctx = oc.getContext('2d', {alpha:true});
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(bmp, 0, 0, dims.w, dims.h);
+        const opts = outType==='image/png' ? {type: outType} : {type: outType, quality};
+        const blob = await oc.convertToBlob(opts);
+        if('close' in bmp) try{bmp.close();}catch{}
+        return {blob, wOut:dims.w, hOut:dims.h};
+      }
+      // Canvas DOM
+      const canvas = document.createElement('canvas');
+      canvas.width = dims.w; canvas.height = dims.h;
+      const ctx = canvas.getContext('2d', {alpha:true});
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bmp, 0, 0, dims.w, dims.h);
+      const blob = await canvasToBlob(canvas, outType, outType==='image/png'?undefined:quality);
+      return {blob, wOut:dims.w, hOut:dims.h};
+    }
+
+    // ---- Batch ZIP ----
+    async function convertAll(){
+      if(items.length===0) return;
+      el.btnAll.disabled = true;
+      const zip = new JSZip();
+      let done = 0;
+      for(const it of items){
+        const {file, card} = it;
+        const statusEl = $(".status", card);
+        statusEl.textContent = 'Conversione…';
+        const {blob,wOut,hOut} = await resizeImage(file, el.fmt.value, getQuality(), +el.maxW.value, +el.maxH.value, el.keepAR.checked);
+
+        // update card
+        const convertedEl=$(".converted", card), sizeOut=$(".converted .size", card), dimOut=$(".converted .dim", card);
+        sizeOut.textContent = human(blob.size);
+        dimOut.textContent = wOut + '×' + hOut + ' px';
+        convertedEl.classList.remove('hidden');
+        const saved = Math.max(0, file.size - blob.size);
+        const pct   = file.size ? (saved/file.size)*100 : 0;
+        $(".saving .saved", card).textContent = human(saved);
+        $(".saving .pct", card).textContent = (Math.round(pct*10)/10).toLocaleString(undefined, {maximumFractionDigits:1});
+        $(".saving", card).classList.remove('hidden');
+        statusEl.textContent = 'Fatto ✓';
+
+        zip.file(makeName(file.name, el.fmt.value, el.suffix.checked), blob);
+        done++; await new Promise(r=> setTimeout(r, 0));
+      }
+      const out = await zip.generateAsync({type:'blob'});
+      const a = document.createElement('a'); a.href = URL.createObjectURL(out); a.download = 'resized-images.zip';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(()=> URL.revokeObjectURL(a.href), 1500);
+      el.btnAll.disabled = false;
+    }
+
+    // ---- Input & DnD ----
+    function onFiles(files){ Array.from(files).filter(isImg).forEach(addItem); el.btnAll.disabled = items.length===0; }
+    function setupDnD(){
+      const dz = el.drop;
+      ['dragenter','dragover'].forEach(evt=> dz.addEventListener(evt, e=>{ e.preventDefault(); dz.style.background='var(--brand-100)'; }));
+      ['dragleave','drop'].forEach(evt=> dz.addEventListener(evt, e=>{ e.preventDefault(); dz.style.background='var(--brand-50)'; }));
+      dz.addEventListener('drop', e=> onFiles(e.dataTransfer.files));
+    }
+
+    // ---- Init ----
+    el.file.addEventListener('change', e=> onFiles(e.target.files));
+    el.btnAll.addEventListener('click', convertAll);
+    setupDnD();
+  </script>
+</body>
+</html>
